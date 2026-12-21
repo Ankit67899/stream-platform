@@ -171,6 +171,16 @@ const VideoPlayer = () => {
             </label>
           )}
 
+          <button
+            className="btn btn-primary text-sm"
+            disabled={!selectedSource}
+            onClick={() => {
+              const url = selectedSource?.download_url || selectedSource?.video_url
+              if (url) window.open(url, '_blank')
+            }}
+          >
+            Download
+          </button>
           <button className="btn btn-secondary text-sm" onClick={toggleFullscreen}>Fullscreen</button>
           <button className="btn btn-ghost text-sm" onClick={() => navigate(-1)}>Back</button>
         </div>

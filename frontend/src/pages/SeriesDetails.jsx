@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { Container } from '../components/layout'
-import { fetchSeriesDetail, posterOf, addToWatchlist, removeFromWatchlist, getLocalWatchlist } from '../lib/api'
+import { fetchSeriesDetail, fetchSources, posterOf, addToWatchlist, removeFromWatchlist, getLocalWatchlist } from '../lib/api'
 
 const SeriesDetails = () => {
   const { id } = useParams()
@@ -26,6 +26,19 @@ const SeriesDetails = () => {
   }, [id])
 
   const season = series?.seasons?.find((s) => s.id === selectedSeasonId) || series?.seasons?.[0]
+
+  const handleEpisodeDownload = async (ep) => {
+    setNotice('')
+    const srcs = await fetchSources('episode', ep.id)
+    const first = srcs[0]
+    const url = first?.download_url || first?.video_url
+    if (url) {
+      window.open(url, '_blank')
+    } else {
+      setNotice('Download link is not set for this episode yet.')
+      setTimeout(() => setNotice(''), 3000)
+    }
+  }
 
   const handleWatchlist = async () => {
     if (!series) return
@@ -121,15 +134,22 @@ const SeriesDetails = () => {
                   </h2>
                   <div className="space-y-2">
                     {season.episodes.map((ep) => (
-                      <button
-                        key={ep.id}
-                        onClick={() => navigate(`/video-player?type=episode&id=${ep.id}`)}
-                        className="w-full text-left border border-[var(--border)] rounded px-4 py-3 hover:bg-[var(--card)] transition-all"
-                      >
-                        <span className="text-[var(--accent-blue)] text-sm">EP {ep.episode_number}</span>{' '}
-                        <span>{ep.title}</span>
-                        {ep.duration_minutes ? <span className="text-[var(--muted)] text-sm"> · {ep.duration_minutes} min</span> : null}
-                      </button>
+                      <div key={ep.id} className="flex gap-2">
+                        <button
+                          onClick={() => navigate(`/video-player?type=episode&id=${ep.id}`)}
+                          className="flex-1 text-left border border-[var(--border)] rounded px-4 py-3 hover:bg-[var(--card)] transition-all"
+                        >
+                          <span className="text-[var(--accent-blue)] text-sm">EP {ep.episode_number}</span>{' '}
+                          <span>{ep.title}</span>
+                          {ep.duration_minutes ? <span className="text-[var(--muted)] text-sm"> · {ep.duration_minutes} min</span> : null}
+                        </button>
+                        <button
+                          onClick={() => handleEpisodeDownload(ep)}
+                          className="btn btn-secondary text-sm shrink-0"
+                        >
+                          Download
+                        </button>
+                      </div>
                     ))}
                     {season.episodes.length === 0 && <p className="text-[var(--muted)] text-sm">No episodes yet.</p>}
                   </div>
