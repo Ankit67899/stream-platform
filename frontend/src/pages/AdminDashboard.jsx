@@ -7,7 +7,7 @@ import { ensureProfile } from '../lib/api'
 const emptyMovie = {
   title: '', slug: '', description: '', release_year: '', genre: '',
   poster_url: '', thumbnail_url: '', duration_minutes: '', is_published: true,
-  video_url: '', quality: '720p', is_downloadable: false,
+  video_url: '', quality: '720p', is_downloadable: false, download_url: '',
 }
 const emptySeries = {
   title: '', slug: '', description: '', release_year: '', genre: '',
@@ -15,7 +15,7 @@ const emptySeries = {
 }
 const emptyEpisode = {
   series_id: '', season_number: 1, season_title: '', episode_number: 1,
-  title: '', duration_minutes: '', video_url: '', quality: '720p',
+  title: '', duration_minutes: '', video_url: '', quality: '720p', download_url: '',
 }
 
 const detectFormat = (url) => (url && url.includes('.m3u8') ? 'hls' : 'mp4')
@@ -81,16 +81,17 @@ const AdminDashboard = () => {
     return () => { alive = false }
   }, [])
 
-  const insertSource = async (contentType, contentId, videoUrl, quality, downloadable) => {
+  const insertSource = async (contentType, contentId, videoUrl, quality, downloadable, downloadUrl) => {
     if (!videoUrl) return { error: null }
+    const cleanDownload = downloadUrl ? downloadUrl.trim() : ''
     return supabase.from('video_sources').insert({
       content_type: contentType,
       content_id: contentId,
       quality: quality || '720p',
       format: detectFormat(videoUrl),
       video_url: videoUrl.trim(),
-      is_downloadable: Boolean(downloadable),
-      download_url: downloadable ? videoUrl.trim() : null,
+      is_downloadable: Boolean(downloadable) || Boolean(cleanDownload),
+      download_url: cleanDownload || (downloadable ? videoUrl.trim() : null),
       language: 'en',
     })
   }
@@ -111,13 +112,19 @@ const AdminDashboard = () => {
     }
     const { data, error: err } = await supabase.from('movies').insert(payload).select().single()
     if (err) { setError(err.message); return }
-    const sres = await insertSource('movie', data.id, movieForm.video_url, movieForm.quality, movieForm.is_downloadable)
+    const sres = await insertSource('movie', data.id, movieForm.video_url, movieForm.quality, movieForm.is_downloadable, movieForm.download_url)
     if (sres.error) { setError(sres.error.message); return }
     setMovies((prev) => [data, ...prev])
     if (movieForm.video_url) {
       setMovieSources((prev) => ({
         ...prev,
-        [data.id]: { video_url: movieForm.video_url.trim(), quality: movieForm.quality, format: detectFormat(movieForm.video_url) },
+        [data.id]: {
+          video_url: movieForm.video_url.trim(),
+          quality: movieForm.quality,
+          format: detectFormat(movieForm.video_url),
+          download_url: movieForm.download_url?.trim() || (movieForm.is_downloadable ? movieForm.video_url.trim() : null),
+          is_downloadable: Boolean(movieForm.is_downloadable || movieForm.download_url?.trim()),
+        },
       }))
     }
     setMovieForm(emptyMovie)
@@ -177,7 +184,7 @@ const AdminDashboard = () => {
     }).select().single()
     if (epErr) { setError(epErr.message); return }
 
-    const sres = await insertSource('episode', episode.id, episodeForm.video_url, episodeForm.quality, false)
+    const sres = await insertSource('episode', episode.id, episodeForm.video_url, episodeForm.quality, false, episodeForm.download_url)
     if (sres.error) { setError(sres.error.message); return }
     setEpisodeForm({ ...emptyEpisode, series_id: seriesId, season_number: seasonNumber })
     flash('Episode added successfully')
@@ -203,6 +210,21 @@ const AdminDashboard = () => {
     if (err) { setError(err.message); return }
     setMovieSources((prev) => ({ ...prev, [movie.id]: { ...existing, ...payload } }))
     flash('Video link saved for ' + movie.title)
+  }
+
+  const saveMovieDownload = async (movie) => {
+    setError('')
+    const existing = movieSources[movie.id]
+    if (!existing?.id) { setError('Pehle is movie ka video link lagao, phir download link save hoga'); return }
+    const url = (linkDrafts[movie.id]?.download || '').trim()
+    if (!url) { setError('Download link paste karo pehle'); return }
+    const { error: err } = await supabase
+      .from('video_sources')
+      .update({ download_url: url, is_downloadable: true })
+      .eq('id', existing.id)
+    if (err) { setError(err.message); return }
+    setMovieSources((prev) => ({ ...prev, [movie.id]: { ...existing, download_url: url, is_downloadable: true } }))
+    flash('Download link saved for ' + movie.title)
   }
 
   const togglePublish = async (movie) => {
@@ -286,6 +308,7 @@ const AdminDashboard = () => {
             <input className="input md:col-span-2" placeholder="Poster URL (image link)" value={movieForm.poster_url} onChange={(e) => setMovieForm({ ...movieForm, poster_url: e.target.value })} />
             <input className="input md:col-span-2" placeholder="Thumbnail URL (optional, poster used if empty)" value={movieForm.thumbnail_url} onChange={(e) => setMovieForm({ ...movieForm, thumbnail_url: e.target.value })} />
             <input className="input md:col-span-2" placeholder="Video Link * (.m3u8 or .mp4)" value={movieForm.video_url} onChange={(e) => setMovieForm({ ...movieForm, video_url: e.target.value })} />
+            <input className="input md:col-span-2" placeholder="Download Link (optional — direct file / Drive link; empty = download from video link if allowed)" value={movieForm.download_url} onChange={(e) => setMovieForm({ ...movieForm, download_url: e.target.value })} />
             <div className="flex flex-wrap items-center gap-4">
               <label className="flex items-center gap-2 text-sm">
                 Quality
@@ -340,6 +363,18 @@ const AdminDashboard = () => {
                     </select>
                     <button className="btn btn-primary text-sm" onClick={() => saveMovieLink(m)}>Save Link</button>
                   </div>
+                  <p className="text-xs text-[var(--muted)] break-all mt-3 mb-2">
+                    Download: {movieSources[m.id]?.download_url || (movieSources[m.id]?.is_downloadable ? movieSources[m.id]?.video_url : 'Not available')}
+                  </p>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      className="input flex-1"
+                      placeholder="Paste download link (direct file / Drive / m3u8)"
+                      value={linkDrafts[m.id]?.download || ''}
+                      onChange={(e) => setLinkDrafts({ ...linkDrafts, [m.id]: { ...(linkDrafts[m.id] || {}), download: e.target.value } })}
+                    />
+                    <button className="btn btn-secondary text-sm" onClick={() => saveMovieDownload(m)}>Save Download Link</button>
+                  </div>
                 </div>
               ))}
               {movies.length === 0 && <p className="text-[var(--muted)]">No movies yet. Add one above.</p>}
@@ -378,6 +413,7 @@ const AdminDashboard = () => {
             </div>
             <input className="input md:col-span-2" placeholder="Episode title *" required value={episodeForm.title} onChange={(e) => setEpisodeForm({ ...episodeForm, title: e.target.value })} />
             <input className="input md:col-span-2" placeholder="Episode Video Link * (.m3u8 or .mp4)" value={episodeForm.video_url} onChange={(e) => setEpisodeForm({ ...episodeForm, video_url: e.target.value })} />
+            <input className="input md:col-span-2" placeholder="Episode Download Link (optional)" value={episodeForm.download_url} onChange={(e) => setEpisodeForm({ ...episodeForm, download_url: e.target.value })} />
             <label className="flex items-center gap-2 text-sm">
               Quality
               <select className="select input w-auto" value={episodeForm.quality} onChange={(e) => setEpisodeForm({ ...episodeForm, quality: e.target.value })}>

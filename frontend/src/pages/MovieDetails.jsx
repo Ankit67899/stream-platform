@@ -42,8 +42,15 @@ const MovieDetails = () => {
   }
 
   const handleDownload = () => {
-    const url = selectedSource?.download_url || selectedSource?.video_url
-    if (url) window.open(url, '_blank')
+    setNotice('')
+    if (selectedSource?.download_url) {
+      window.open(selectedSource.download_url, '_blank')
+    } else if (selectedSource?.is_downloadable && selectedSource?.video_url) {
+      window.open(selectedSource.video_url, '_blank')
+    } else {
+      setNotice('Download is not available for this title yet.')
+      setTimeout(() => setNotice(''), 3000)
+    }
   }
 
   const handleWatchlist = async () => {
@@ -141,7 +148,7 @@ const MovieDetails = () => {
                   {sources.length === 0 ? 'No video source' : '▶ Play'}
                 </button>
                 <button onClick={handleDownload} className="btn btn-secondary flex-1 min-w-[140px]" disabled={!selectedSource}>
-                  Download
+                  {(selectedSource?.download_url || selectedSource?.is_downloadable) ? 'Download' : 'Download (N/A)'}
                 </button>
                 <button onClick={handleWatchlist} className="btn btn-secondary flex-1 min-w-[140px]">
                   {inWatchlist ? '✓ In Watchlist' : '+ Watchlist'}
