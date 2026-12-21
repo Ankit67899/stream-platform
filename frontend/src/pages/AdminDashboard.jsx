@@ -5,8 +5,21 @@ import { supabase } from '../lib/supabase'
 import { ensureProfile } from '../lib/api'
 
 const emptyMovie = {
-  title: '', slug: '', description: '', release_year: '', genre: '', poster_url: '', thumbnail_url: '', duration_minutes: '', is_published: true,
+  title: '', slug: '', description: '', release_year: '', genre: '',
+  poster_url: '', thumbnail_url: '', duration_minutes: '', is_published: true,
+  video_url: '', quality: '720p', is_downloadable: false,
 }
+const emptySeries = {
+  title: '', slug: '', description: '', release_year: '', genre: '',
+  poster_url: '', thumbnail_url: '', is_published: true,
+}
+const emptyEpisode = {
+  series_id: '', season_number: 1, season_title: '', episode_number: 1,
+  title: '', duration_minutes: '', video_url: '', quality: '720p',
+}
+
+const detectFormat = (url) => (url && url.includes('.m3u8') ? 'hls' : 'mp4')
+const slugify = (t) => t.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '')
 
 const AdminDashboard = () => {
   const navigate = useNavigate()
@@ -14,11 +27,17 @@ const AdminDashboard = () => {
   const [checking, setChecking] = useState(true)
   const [movies, setMovies] = useState([])
   const [series, setSeries] = useState([])
+  const [movieSources, setMovieSources] = useState({})
   const [userCount, setUserCount] = useState(0)
   const [loading, setLoading] = useState(true)
-  const [form, setForm] = useState(emptyMovie)
+  const [movieForm, setMovieForm] = useState(emptyMovie)
+  const [seriesForm, setSeriesForm] = useState(emptySeries)
+  const [episodeForm, setEpisodeForm] = useState(emptyEpisode)
+  const [linkDrafts, setLinkDrafts] = useState({})
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
+
+  const flash = (msg) => { setNotice(msg); setTimeout(() => setNotice(''), 3000) }
 
   const loadAll = async () => {
     if (!supabase) return
@@ -28,9 +47,22 @@ const AdminDashboard = () => {
       supabase.from('series').select('*').order('created_at', { ascending: false }),
       supabase.from('users').select('id', { count: 'exact', head: true }),
     ])
-    setMovies(m.data || [])
+    const movieRows = m.data || []
+    setMovies(movieRows)
     setSeries(s.data || [])
     setUserCount(u.count || 0)
+    if (movieRows.length) {
+      const { data: srcs } = await supabase
+        .from('video_sources')
+        .select('*')
+        .eq('content_type', 'movie')
+        .in('content_id', movieRows.map((x) => x.id))
+      const map = {}
+      ;(srcs || []).forEach((src) => { if (!map[src.content_id]) map[src.content_id] = src })
+      setMovieSources(map)
+    } else {
+      setMovieSources({})
+    }
     setLoading(false)
   }
 
@@ -39,10 +71,7 @@ const AdminDashboard = () => {
     ;(async () => {
       if (!supabase) { setChecking(false); return }
       const { data } = await supabase.auth.getUser()
-      if (!data?.user) {
-        if (alive) { setChecking(false) }
-        return
-      }
+      if (!data?.user) { if (alive) setChecking(false); return }
       const prof = await ensureProfile(data.user)
       if (!alive) return
       setProfile(prof)
@@ -51,6 +80,130 @@ const AdminDashboard = () => {
     })()
     return () => { alive = false }
   }, [])
+
+  const insertSource = async (contentType, contentId, videoUrl, quality, downloadable) => {
+    if (!videoUrl) return { error: null }
+    return supabase.from('video_sources').insert({
+      content_type: contentType,
+      content_id: contentId,
+      quality: quality || '720p',
+      format: detectFormat(videoUrl),
+      video_url: videoUrl.trim(),
+      is_downloadable: Boolean(downloadable),
+      download_url: downloadable ? videoUrl.trim() : null,
+      language: 'en',
+    })
+  }
+
+  const handleAddMovie = async (e) => {
+    e.preventDefault()
+    setError('')
+    const payload = {
+      title: movieForm.title,
+      slug: movieForm.slug || slugify(movieForm.title),
+      description: movieForm.description || null,
+      release_year: movieForm.release_year ? parseInt(movieForm.release_year, 10) : null,
+      genre: movieForm.genre || null,
+      poster_url: movieForm.poster_url || null,
+      thumbnail_url: movieForm.thumbnail_url || movieForm.poster_url || null,
+      duration_minutes: movieForm.duration_minutes ? parseInt(movieForm.duration_minutes, 10) : null,
+      is_published: Boolean(movieForm.is_published),
+    }
+    const { data, error: err } = await supabase.from('movies').insert(payload).select().single()
+    if (err) { setError(err.message); return }
+    const sres = await insertSource('movie', data.id, movieForm.video_url, movieForm.quality, movieForm.is_downloadable)
+    if (sres.error) { setError(sres.error.message); return }
+    setMovies((prev) => [data, ...prev])
+    if (movieForm.video_url) {
+      setMovieSources((prev) => ({
+        ...prev,
+        [data.id]: { video_url: movieForm.video_url.trim(), quality: movieForm.quality, format: detectFormat(movieForm.video_url) },
+      }))
+    }
+    setMovieForm(emptyMovie)
+    flash('Movie added successfully')
+  }
+
+  const handleAddSeries = async (e) => {
+    e.preventDefault()
+    setError('')
+    const payload = {
+      title: seriesForm.title,
+      slug: seriesForm.slug || slugify(seriesForm.title),
+      description: seriesForm.description || null,
+      release_year: seriesForm.release_year ? parseInt(seriesForm.release_year, 10) : null,
+      genre: seriesForm.genre || null,
+      poster_url: seriesForm.poster_url || null,
+      thumbnail_url: seriesForm.thumbnail_url || seriesForm.poster_url || null,
+      is_published: Boolean(seriesForm.is_published),
+    }
+    const { data, error: err } = await supabase.from('series').insert(payload).select().single()
+    if (err) { setError(err.message); return }
+    setSeries((prev) => [data, ...prev])
+    setSeriesForm(emptySeries)
+    flash('Series added successfully')
+  }
+
+  const handleAddEpisode = async (e) => {
+    e.preventDefault()
+    setError('')
+    const seriesId = episodeForm.series_id
+    const seasonNumber = parseInt(episodeForm.season_number, 10) || 1
+    if (!seriesId) { setError('Please select a series first (add one above if none exists)'); return }
+
+    let { data: season } = await supabase
+      .from('seasons')
+      .select('*')
+      .eq('series_id', seriesId)
+      .eq('season_number', seasonNumber)
+      .maybeSingle()
+    if (!season) {
+      const ins = await supabase.from('seasons').insert({
+        series_id: seriesId,
+        season_number: seasonNumber,
+        title: episodeForm.season_title || `Season ${seasonNumber}`,
+        is_published: true,
+      }).select().single()
+      if (ins.error) { setError(ins.error.message); return }
+      season = ins.data
+    }
+
+    const { data: episode, error: epErr } = await supabase.from('episodes').insert({
+      season_id: season.id,
+      episode_number: parseInt(episodeForm.episode_number, 10) || 1,
+      title: episodeForm.title,
+      duration_minutes: episodeForm.duration_minutes ? parseInt(episodeForm.duration_minutes, 10) : null,
+      is_published: true,
+    }).select().single()
+    if (epErr) { setError(epErr.message); return }
+
+    const sres = await insertSource('episode', episode.id, episodeForm.video_url, episodeForm.quality, false)
+    if (sres.error) { setError(sres.error.message); return }
+    setEpisodeForm({ ...emptyEpisode, series_id: seriesId, season_number: seasonNumber })
+    flash('Episode added successfully')
+  }
+
+  const saveMovieLink = async (movie) => {
+    setError('')
+    const draft = linkDrafts[movie.id] || {}
+    const url = (draft.url || '').trim()
+    if (!url) { setError('Paste a video link first'); return }
+    const existing = movieSources[movie.id]
+    const payload = {
+      video_url: url,
+      quality: draft.quality || existing?.quality || '720p',
+      format: detectFormat(url),
+    }
+    let err = null
+    if (existing?.id) {
+      ;({ error: err } = await supabase.from('video_sources').update(payload).eq('id', existing.id))
+    } else {
+      ;({ error: err } = await insertSource('movie', movie.id, url, payload.quality, false))
+    }
+    if (err) { setError(err.message); return }
+    setMovieSources((prev) => ({ ...prev, [movie.id]: { ...existing, ...payload } }))
+    flash('Video link saved for ' + movie.title)
+  }
 
   const togglePublish = async (movie) => {
     const { error: err } = await supabase
@@ -63,48 +216,23 @@ const AdminDashboard = () => {
 
   const deleteMovie = async (movie) => {
     if (!window.confirm(`Delete "${movie.title}"?`)) return
+    await supabase.from('video_sources').delete().eq('content_type', 'movie').eq('content_id', movie.id)
     const { error: err } = await supabase.from('movies').delete().eq('id', movie.id)
     if (err) { setError(err.message); return }
     setMovies((prev) => prev.filter((m) => m.id !== movie.id))
-    setNotice('Movie deleted')
+    flash('Movie deleted')
   }
 
   const deleteSeries = async (item) => {
-    if (!window.confirm(`Delete "${item.title}"?`)) return
+    if (!window.confirm(`Delete "${item.title}"? (seasons/episodes will also be removed)`)) return
     const { error: err } = await supabase.from('series').delete().eq('id', item.id)
     if (err) { setError(err.message); return }
     setSeries((prev) => prev.filter((s) => s.id !== item.id))
-    setNotice('Series deleted')
-  }
-
-  const slugify = (t) => t.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '')
-
-  const handleAddMovie = async (e) => {
-    e.preventDefault()
-    setError('')
-    setNotice('')
-    const payload = {
-      title: form.title,
-      slug: form.slug || slugify(form.title),
-      description: form.description || null,
-      release_year: form.release_year ? parseInt(form.release_year, 10) : null,
-      genre: form.genre || null,
-      poster_url: form.poster_url || null,
-      thumbnail_url: form.thumbnail_url || form.poster_url || null,
-      duration_minutes: form.duration_minutes ? parseInt(form.duration_minutes, 10) : null,
-      is_published: Boolean(form.is_published),
-    }
-    const { data, error: err } = await supabase.from('movies').insert(payload).select().single()
-    if (err) { setError(err.message); return }
-    setMovies((prev) => [data, ...prev])
-    setForm(emptyMovie)
-    setNotice('Movie added')
+    flash('Series deleted')
   }
 
   if (checking) {
-    return (
-      <section className="py-24"><Container><p className="text-[var(--muted)]">Loading…</p></Container></section>
-    )
+    return <section className="py-24"><Container><p className="text-[var(--muted)]">Loading…</p></Container></section>
   }
 
   if (!profile) {
@@ -146,22 +274,35 @@ const AdminDashboard = () => {
             <div className="card p-5"><p className="text-[var(--muted)] text-sm">Users</p><p className="text-3xl font-bold">{userCount}</p></div>
           </div>
 
-          <h2 className="text-2xl font-bold mb-4">Add Movie</h2>
+          <h2 className="text-2xl font-bold mb-4">Add Movie (with video link)</h2>
           <form onSubmit={handleAddMovie} className="card p-5 mb-10 grid grid-cols-1 md:grid-cols-2 gap-4">
-            <input className="input" placeholder="Title *" required value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} />
-            <input className="input" placeholder="Slug (auto if empty)" value={form.slug} onChange={(e) => setForm({ ...form, slug: e.target.value })} />
-            <input className="input" placeholder="Genre (comma separated)" value={form.genre} onChange={(e) => setForm({ ...form, genre: e.target.value })} />
+            <input className="input" placeholder="Title *" required value={movieForm.title} onChange={(e) => setMovieForm({ ...movieForm, title: e.target.value })} />
+            <input className="input" placeholder="Slug (auto if empty)" value={movieForm.slug} onChange={(e) => setMovieForm({ ...movieForm, slug: e.target.value })} />
+            <input className="input" placeholder="Genre (comma separated)" value={movieForm.genre} onChange={(e) => setMovieForm({ ...movieForm, genre: e.target.value })} />
             <div className="flex gap-4">
-              <input className="input" type="number" placeholder="Year" value={form.release_year} onChange={(e) => setForm({ ...form, release_year: e.target.value })} />
-              <input className="input" type="number" placeholder="Minutes" value={form.duration_minutes} onChange={(e) => setForm({ ...form, duration_minutes: e.target.value })} />
+              <input className="input" type="number" placeholder="Year" value={movieForm.release_year} onChange={(e) => setMovieForm({ ...movieForm, release_year: e.target.value })} />
+              <input className="input" type="number" placeholder="Minutes" value={movieForm.duration_minutes} onChange={(e) => setMovieForm({ ...movieForm, duration_minutes: e.target.value })} />
             </div>
-            <input className="input md:col-span-2" placeholder="Poster URL" value={form.poster_url} onChange={(e) => setForm({ ...form, poster_url: e.target.value })} />
-            <input className="input md:col-span-2" placeholder="Thumbnail URL (fallback to poster)" value={form.thumbnail_url} onChange={(e) => setForm({ ...form, thumbnail_url: e.target.value })} />
-            <textarea className="input md:col-span-2" rows="3" placeholder="Description" value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} />
-            <label className="flex items-center gap-2 text-sm">
-              <input type="checkbox" checked={form.is_published} onChange={(e) => setForm({ ...form, is_published: e.target.checked })} />
-              Published (visible on site)
-            </label>
+            <input className="input md:col-span-2" placeholder="Poster URL (image link)" value={movieForm.poster_url} onChange={(e) => setMovieForm({ ...movieForm, poster_url: e.target.value })} />
+            <input className="input md:col-span-2" placeholder="Thumbnail URL (optional, poster used if empty)" value={movieForm.thumbnail_url} onChange={(e) => setMovieForm({ ...movieForm, thumbnail_url: e.target.value })} />
+            <input className="input md:col-span-2" placeholder="Video Link * (.m3u8 or .mp4)" value={movieForm.video_url} onChange={(e) => setMovieForm({ ...movieForm, video_url: e.target.value })} />
+            <div className="flex flex-wrap items-center gap-4">
+              <label className="flex items-center gap-2 text-sm">
+                Quality
+                <select className="select input w-auto" value={movieForm.quality} onChange={(e) => setMovieForm({ ...movieForm, quality: e.target.value })}>
+                  {['360p', '480p', '720p', '1080p', 'auto'].map((q) => <option key={q} value={q}>{q}</option>)}
+                </select>
+              </label>
+              <label className="flex items-center gap-2 text-sm">
+                <input type="checkbox" checked={movieForm.is_downloadable} onChange={(e) => setMovieForm({ ...movieForm, is_downloadable: e.target.checked })} />
+                Allow download
+              </label>
+              <label className="flex items-center gap-2 text-sm">
+                <input type="checkbox" checked={movieForm.is_published} onChange={(e) => setMovieForm({ ...movieForm, is_published: e.target.checked })} />
+                Published
+              </label>
+            </div>
+            <textarea className="input md:col-span-2" rows="3" placeholder="Description" value={movieForm.description} onChange={(e) => setMovieForm({ ...movieForm, description: e.target.value })} />
             <button type="submit" className="btn btn-primary md:col-span-2">Add Movie</button>
           </form>
 
@@ -169,20 +310,82 @@ const AdminDashboard = () => {
           {loading ? <p className="text-[var(--muted)] mb-10">Loading…</p> : (
             <div className="space-y-3 mb-10">
               {movies.map((m) => (
-                <div key={m.id} className="card p-4 flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <p className="font-semibold">{m.title}</p>
-                    <p className="text-[var(--muted)] text-sm">{m.genre || ''} · {m.release_year || ''} · {m.is_published ? 'Published' : 'Draft'}</p>
+                <div key={m.id} className="card p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
+                    <div>
+                      <p className="font-semibold">{m.title}</p>
+                      <p className="text-[var(--muted)] text-sm">{m.genre || ''} · {m.release_year || ''} · {m.is_published ? 'Published' : 'Draft'}</p>
+                    </div>
+                    <div className="flex gap-2">
+                      <button className="btn btn-secondary text-sm" onClick={() => togglePublish(m)}>{m.is_published ? 'Unpublish' : 'Publish'}</button>
+                      <button className="btn btn-ghost text-sm text-red-400" onClick={() => deleteMovie(m)}>Delete</button>
+                    </div>
                   </div>
-                  <div className="flex gap-2">
-                    <button className="btn btn-secondary text-sm" onClick={() => togglePublish(m)}>{m.is_published ? 'Unpublish' : 'Publish'}</button>
-                    <button className="btn btn-ghost text-sm text-red-400" onClick={() => deleteMovie(m)}>Delete</button>
+                  <p className="text-xs text-[var(--muted)] break-all mb-2">
+                    Current link: {movieSources[m.id]?.video_url ? `${movieSources[m.id].video_url} (${movieSources[m.id].quality})` : 'No video link yet'}
+                  </p>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      className="input flex-1"
+                      placeholder="Paste new video link (.m3u8 / .mp4)"
+                      value={linkDrafts[m.id]?.url || ''}
+                      onChange={(e) => setLinkDrafts({ ...linkDrafts, [m.id]: { ...(linkDrafts[m.id] || {}), url: e.target.value } })}
+                    />
+                    <select
+                      className="select input sm:w-32"
+                      value={linkDrafts[m.id]?.quality || movieSources[m.id]?.quality || '720p'}
+                      onChange={(e) => setLinkDrafts({ ...linkDrafts, [m.id]: { ...(linkDrafts[m.id] || {}), quality: e.target.value } })}
+                    >
+                      {['360p', '480p', '720p', '1080p', 'auto'].map((q) => <option key={q} value={q}>{q}</option>)}
+                    </select>
+                    <button className="btn btn-primary text-sm" onClick={() => saveMovieLink(m)}>Save Link</button>
                   </div>
                 </div>
               ))}
-              {movies.length === 0 && <p className="text-[var(--muted)]">No movies yet.</p>}
+              {movies.length === 0 && <p className="text-[var(--muted)]">No movies yet. Add one above.</p>}
             </div>
           )}
+
+          <h2 className="text-2xl font-bold mb-4">Add Series</h2>
+          <form onSubmit={handleAddSeries} className="card p-5 mb-10 grid grid-cols-1 md:grid-cols-2 gap-4">
+            <input className="input" placeholder="Title *" required value={seriesForm.title} onChange={(e) => setSeriesForm({ ...seriesForm, title: e.target.value })} />
+            <input className="input" placeholder="Slug (auto if empty)" value={seriesForm.slug} onChange={(e) => setSeriesForm({ ...seriesForm, slug: e.target.value })} />
+            <input className="input" placeholder="Genre (e.g. Anime, Action)" value={seriesForm.genre} onChange={(e) => setSeriesForm({ ...seriesForm, genre: e.target.value })} />
+            <input className="input" type="number" placeholder="Year" value={seriesForm.release_year} onChange={(e) => setSeriesForm({ ...seriesForm, release_year: e.target.value })} />
+            <input className="input md:col-span-2" placeholder="Poster URL (image link)" value={seriesForm.poster_url} onChange={(e) => setSeriesForm({ ...seriesForm, poster_url: e.target.value })} />
+            <input className="input md:col-span-2" placeholder="Thumbnail URL (optional)" value={seriesForm.thumbnail_url} onChange={(e) => setSeriesForm({ ...seriesForm, thumbnail_url: e.target.value })} />
+            <textarea className="input md:col-span-2" rows="3" placeholder="Description" value={seriesForm.description} onChange={(e) => setSeriesForm({ ...seriesForm, description: e.target.value })} />
+            <label className="flex items-center gap-2 text-sm">
+              <input type="checkbox" checked={seriesForm.is_published} onChange={(e) => setSeriesForm({ ...seriesForm, is_published: e.target.checked })} />
+              Published
+            </label>
+            <button type="submit" className="btn btn-primary md:col-span-2">Add Series</button>
+          </form>
+
+          <h2 className="text-2xl font-bold mb-4">Add Episode (with video link)</h2>
+          <form onSubmit={handleAddEpisode} className="card p-5 mb-10 grid grid-cols-1 md:grid-cols-2 gap-4">
+            <select className="select input md:col-span-2" required value={episodeForm.series_id} onChange={(e) => setEpisodeForm({ ...episodeForm, series_id: e.target.value })}>
+              <option value="">Select series *</option>
+              {series.map((s) => <option key={s.id} value={s.id}>{s.title}</option>)}
+            </select>
+            <div className="flex gap-4">
+              <input className="input" type="number" min="1" placeholder="Season No." value={episodeForm.season_number} onChange={(e) => setEpisodeForm({ ...episodeForm, season_number: e.target.value })} />
+              <input className="input" placeholder="Season title (optional)" value={episodeForm.season_title} onChange={(e) => setEpisodeForm({ ...episodeForm, season_title: e.target.value })} />
+            </div>
+            <div className="flex gap-4">
+              <input className="input" type="number" min="1" placeholder="Episode No." value={episodeForm.episode_number} onChange={(e) => setEpisodeForm({ ...episodeForm, episode_number: e.target.value })} />
+              <input className="input" type="number" placeholder="Minutes" value={episodeForm.duration_minutes} onChange={(e) => setEpisodeForm({ ...episodeForm, duration_minutes: e.target.value })} />
+            </div>
+            <input className="input md:col-span-2" placeholder="Episode title *" required value={episodeForm.title} onChange={(e) => setEpisodeForm({ ...episodeForm, title: e.target.value })} />
+            <input className="input md:col-span-2" placeholder="Episode Video Link * (.m3u8 or .mp4)" value={episodeForm.video_url} onChange={(e) => setEpisodeForm({ ...episodeForm, video_url: e.target.value })} />
+            <label className="flex items-center gap-2 text-sm">
+              Quality
+              <select className="select input w-auto" value={episodeForm.quality} onChange={(e) => setEpisodeForm({ ...episodeForm, quality: e.target.value })}>
+                {['360p', '480p', '720p', '1080p', 'auto'].map((q) => <option key={q} value={q}>{q}</option>)}
+              </select>
+            </label>
+            <button type="submit" className="btn btn-primary md:col-span-2">Add Episode</button>
+          </form>
 
           <h2 className="text-2xl font-bold mb-4">Series</h2>
           <div className="space-y-3">
@@ -190,12 +393,12 @@ const AdminDashboard = () => {
               <div key={s.id} className="card p-4 flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <p className="font-semibold">{s.title}</p>
-                  <p className="text-[var(--muted)] text-sm">{s.genre || ''} · {s.release_year || ''}</p>
+                  <p className="text-[var(--muted)] text-sm">{s.genre || ''} · {s.release_year || ''} · {s.is_published ? 'Published' : 'Draft'}</p>
                 </div>
                 <button className="btn btn-ghost text-sm text-red-400" onClick={() => deleteSeries(s)}>Delete</button>
               </div>
             ))}
-            {series.length === 0 && <p className="text-[var(--muted)]">No series yet.</p>}
+            {series.length === 0 && <p className="text-[var(--muted)]">No series yet. Add one above.</p>}
           </div>
         </div>
       </Container>
