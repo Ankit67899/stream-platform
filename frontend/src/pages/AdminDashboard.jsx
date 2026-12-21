@@ -27,7 +27,9 @@ const AdminDashboard = () => {
   const [checking, setChecking] = useState(true)
   const [movies, setMovies] = useState([])
   const [series, setSeries] = useState([])
+  const [episodes, setEpisodes] = useState([])
   const [movieSources, setMovieSources] = useState({})
+  const [episodeSources, setEpisodeSources] = useState({})
   const [userCount, setUserCount] = useState(0)
   const [loading, setLoading] = useState(true)
   const [movieForm, setMovieForm] = useState(emptyMovie)
@@ -42,14 +44,20 @@ const AdminDashboard = () => {
   const loadAll = async () => {
     if (!supabase) return
     setLoading(true)
-    const [m, s, u] = await Promise.all([
+    const [m, s, u, eps] = await Promise.all([
       supabase.from('movies').select('*').order('created_at', { ascending: false }),
       supabase.from('series').select('*').order('created_at', { ascending: false }),
       supabase.from('users').select('id', { count: 'exact', head: true }),
+      supabase
+        .from('episodes')
+        .select('*, seasons(season_number, title, series_id, series(title))')
+        .order('created_at', { ascending: false }),
     ])
     const movieRows = m.data || []
+    const episodeRows = eps.data || []
     setMovies(movieRows)
     setSeries(s.data || [])
+    setEpisodes(episodeRows)
     setUserCount(u.count || 0)
     if (movieRows.length) {
       const { data: srcs } = await supabase
@@ -62,6 +70,18 @@ const AdminDashboard = () => {
       setMovieSources(map)
     } else {
       setMovieSources({})
+    }
+    if (episodeRows.length) {
+      const { data: esrcs } = await supabase
+        .from('video_sources')
+        .select('*')
+        .eq('content_type', 'episode')
+        .in('content_id', episodeRows.map((x) => x.id))
+      const emap = {}
+      ;(esrcs || []).forEach((src) => { if (!emap[src.content_id]) emap[src.content_id] = src })
+      setEpisodeSources(emap)
+    } else {
+      setEpisodeSources({})
     }
     setLoading(false)
   }
@@ -188,6 +208,7 @@ const AdminDashboard = () => {
     if (sres.error) { setError(sres.error.message); return }
     setEpisodeForm({ ...emptyEpisode, series_id: seriesId, season_number: seasonNumber })
     flash('Episode added successfully')
+    loadAll()
   }
 
   const saveMovieLink = async (movie) => {
@@ -251,6 +272,44 @@ const AdminDashboard = () => {
     if (err) { setError(err.message); return }
     setSeries((prev) => prev.filter((s) => s.id !== item.id))
     flash('Series deleted')
+    loadAll()
+  }
+
+  const episodeLabel = (ep) => {
+    const seriesTitle = ep.seasons?.series?.title || 'Unknown series'
+    const seasonTitle = ep.seasons?.title || `Season ${ep.seasons?.season_number || ''}`
+    return `${seriesTitle} · ${seasonTitle} · EP ${ep.episode_number}: ${ep.title}`
+  }
+
+  const removeEpisodeLink = async (ep) => {
+    setError('')
+    const { error: err } = await supabase
+      .from('video_sources')
+      .delete()
+      .eq('content_type', 'episode')
+      .eq('content_id', ep.id)
+    if (err) { setError(err.message); return }
+    setEpisodeSources((prev) => {
+      const next = { ...prev }
+      delete next[ep.id]
+      return next
+    })
+    flash('Video link removed from: ' + episodeLabel(ep))
+  }
+
+  const deleteEpisode = async (ep) => {
+    if (!window.confirm(`Delete episode "${episodeLabel(ep)}"?`)) return
+    setError('')
+    await supabase.from('video_sources').delete().eq('content_type', 'episode').eq('content_id', ep.id)
+    const { error: err } = await supabase.from('episodes').delete().eq('id', ep.id)
+    if (err) { setError(err.message); return }
+    setEpisodes((prev) => prev.filter((e) => e.id !== ep.id))
+    setEpisodeSources((prev) => {
+      const next = { ...prev }
+      delete next[ep.id]
+      return next
+    })
+    flash('Episode deleted')
   }
 
   if (checking) {
@@ -435,6 +494,33 @@ const AdminDashboard = () => {
               </div>
             ))}
             {series.length === 0 && <p className="text-[var(--muted)]">No series yet. Add one above.</p>}
+          </div>
+
+          <h2 className="text-2xl font-bold mb-4 mt-10">Episodes</h2>
+          <div className="space-y-3">
+            {episodes.map((ep) => (
+              <div key={ep.id} className="card p-4">
+                <div className="flex flex-wrap items-center justify-between gap-3 mb-2">
+                  <div>
+                    <p className="font-semibold">{episodeLabel(ep)}</p>
+                    <p className="text-[var(--muted)] text-sm">
+                      {ep.duration_minutes ? `${ep.duration_minutes} min · ` : ''}{ep.is_published ? 'Published' : 'Draft'}
+                    </p>
+                  </div>
+                  <div className="flex gap-2">
+                    {episodeSources[ep.id] && (
+                      <button className="btn btn-secondary text-sm" onClick={() => removeEpisodeLink(ep)}>Remove Link</button>
+                    )}
+                    <button className="btn btn-ghost text-sm text-red-400" onClick={() => deleteEpisode(ep)}>Delete Episode</button>
+                  </div>
+                </div>
+                <p className="text-xs text-[var(--muted)] break-all">
+                  Video: {episodeSources[ep.id]?.video_url ? `${episodeSources[ep.id].video_url} (${episodeSources[ep.id].quality})` : 'No video link'}
+                  {episodeSources[ep.id]?.download_url ? ` · Download: ${episodeSources[ep.id].download_url}` : ''}
+                </p>
+              </div>
+            ))}
+            {episodes.length === 0 && <p className="text-[var(--muted)]">No episodes yet. Add one above.</p>}
           </div>
         </div>
       </Container>
